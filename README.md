@@ -20,7 +20,7 @@ python -m pytest -q
 
 ## Scope
 
-Mock providers only; no live LLM, streaming, auth, or production rate limiting.
+Mock routes work without credentials. An opt-in HTTPS OpenAI-compatible upstream route is supported; streaming and production rate limiting are not implemented. Real provider connectivity has not been tested.
 
 ## Next milestones
 
@@ -29,3 +29,7 @@ Mock providers only; no live LLM, streaming, auth, or production rate limiting.
 - Publish a reproducible end-to-end demo and measured results.
 
 Built with Python and FastAPI. All examples use synthetic data.
+
+### Opt-in live route
+
+Set `ROUTE_UPSTREAM_URL` to the trusted provider's full HTTPS chat-completions endpoint, `ROUTE_UPSTREAM_MODEL` to its model name, `ROUTE_UPSTREAM_KEY` to the upstream token, and `ROUTE_GATEWAY_KEY` to a distinct gateway secret. Request model `live` with `Authorization: Bearer <gateway-secret>`. The server sends only the configured provider/model and does not follow redirects. Failures return a generic 503; no mock response is substituted. Mock routes remain unauthenticated and no external requests are made unless the live route is explicitly selected with valid authorization. Keep this demo local; do not expose it publicly without additional access controls and rate limiting. Tests use a mocked HTTP transport, not paid provider calls.
