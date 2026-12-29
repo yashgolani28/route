@@ -56,3 +56,26 @@ def test_config_requires_https_and_keys(monkeypatch):
  assert app.live_config() is not None
  monkeypatch.delenv("ROUTE_GATEWAY_KEY")
  assert app.live_config() is None
+
+def test_live_circuit_breaker(monkeypatch):
+ config=("https://circuit.example.test/v1/chat/completions","test","upstream","gateway")
+ monkeypatch.setattr(app,"live_config",lambda:config)
+ now=[100.0]
+ monkeypatch.setattr(app,"monotonic",lambda:now[0])
+ calls=[]
+ def fail(*args):
+  calls.append(1)
+  raise RuntimeError("down")
+ monkeypatch.setattr(app,"live_complete",fail)
+ live={**payload,"model":"live"}
+ headers={"Authorization":"Bearer gateway"}
+ for _ in range(3):
+  assert c.post("/v1/chat/completions",json=live,headers=headers).status_code==503
+ r=c.post("/v1/chat/completions",json=live,headers=headers)
+ assert r.headers["retry-after"]=="30" and len(calls)==3
+ assert c.get("/health/live").status_code==401
+ assert c.get("/health/live",headers=headers).json()["state"]=="open"
+ now[0]+=31
+ monkeypatch.setattr(app,"live_complete",lambda *args:"recovered")
+ assert c.post("/v1/chat/completions",json=live,headers=headers).status_code==200
+ assert c.get("/health/live",headers=headers).json()["state"]=="closed"

@@ -3,7 +3,7 @@ import secrets
 import httpx
 from urllib.parse import urlsplit
 from uuid import uuid4
-from time import time
+from time import time, monotonic
 from threading import Lock
 from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel, Field
@@ -12,6 +12,34 @@ app=FastAPI(title="Route",version="0.1.0")
 ROUTES={"auto":["mock-fast","mock-reliable"],"reliable":["mock-reliable"]}
 counts={"requests":0,"fallbacks":0,"failures":0}
 lock=Lock()
+live_health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0}
+LIVE_FAILURE_THRESHOLD=3
+LIVE_COOLDOWN_SECONDS=30
+
+def reserve_live(config):
+    identity=(config[0],config[1])
+    with lock:
+        if live_health["identity"]!=identity:
+            live_health.update(identity=identity,failures=0,open_until=0.0,probe=False,successes=0,rejected=0)
+        now=monotonic()
+        if live_health["open_until"]>now or live_health["probe"]:
+            live_health["rejected"]+=1
+            return None
+        if live_health["open_until"]:
+            live_health["probe"]=True
+        return identity
+
+def finish_live(identity, ok):
+    with lock:
+        if live_health["identity"]!=identity:
+            return
+        live_health["probe"]=False
+        if ok:
+            live_health.update(failures=0,open_until=0.0,successes=live_health["successes"]+1)
+        else:
+            live_health["failures"]+=1
+            if live_health["failures"]>=LIVE_FAILURE_THRESHOLD:
+                live_health["open_until"]=monotonic()+LIVE_COOLDOWN_SECONDS
 class Message(BaseModel):
     role:Literal["system","user","assistant"]
     content:str=Field(max_length=20000)
@@ -67,11 +95,19 @@ def chat(r:Chat, authorization: str | None=Header(default=None)):
         if not secrets.compare_digest((authorization or "").encode(),("Bearer "+config[3]).encode()):
             raise HTTPException(401,"Invalid gateway credential")
         increment("requests")
+        reservation=reserve_live(config)
+        if reservation is None:
+            increment("failures")
+            raise HTTPException(503,"Live provider circuit open",headers={"Retry-After":str(LIVE_COOLDOWN_SECONDS)})
+        success=False
         try:
             content=live_complete(r.messages,config)
+            success=True
         except RuntimeError:
             increment("failures")
             raise HTTPException(503,"Live provider unavailable")
+        finally:
+            finish_live(reservation,success)
         return {"id":"chatcmpl-"+uuid4().hex,"object":"chat.completion","created":int(time()),"model":config[1],"choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}
     if r.model not in ROUTES: raise HTTPException(404,"Unknown model")
     increment("requests")
@@ -85,3 +121,18 @@ def chat(r:Chat, authorization: str | None=Header(default=None)):
 @app.get("/metrics")
 def metrics():
     with lock: return dict(counts)
+
+@app.get("/health/live")
+def live_status(authorization: str | None=Header(default=None)):
+    config=live_config()
+    if not config:
+        return {"configured":False}
+    if not secrets.compare_digest((authorization or "").encode(),("Bearer "+config[3]).encode()):
+        raise HTTPException(401,"Invalid gateway credential")
+    with lock:
+        if live_health["identity"]!=(config[0],config[1]):
+            return {"configured":True,"state":"closed","consecutive_failures":0,"successes":0,"rejected":0}
+        remaining=max(0,live_health["open_until"]-monotonic())
+        state="open" if remaining else ("half_open" if live_health["open_until"] else "closed")
+        return {"configured":True,"state":state,"consecutive_failures":live_health["failures"],
+                "retry_after_seconds":round(remaining,2),"successes":live_health["successes"],"rejected":live_health["rejected"]}
