@@ -1,4 +1,5 @@
 import os
+import json
 import secrets
 import httpx
 from urllib.parse import urlsplit
@@ -67,11 +68,16 @@ def live_complete(messages, config):
     payload={"model":model,"messages":[m.model_dump() for m in messages],"stream":False}
     try:
         with httpx.Client(timeout=httpx.Timeout(20.0,connect=5.0), follow_redirects=False, trust_env=False) as client:
-            response=client.post(url,json=payload,headers={"Authorization":"Bearer "+key})
-            response.raise_for_status()
-            data=response.json()
+            raw=bytearray()
+            with client.stream("POST",url,json=payload,headers={"Authorization":"Bearer "+key}) as response:
+                response.raise_for_status()
+                for chunk in response.iter_bytes():
+                    if len(raw)+len(chunk)>1_000_000:
+                        raise ValueError("Response exceeds limit")
+                    raw.extend(chunk)
+            data=json.loads(raw)
         content=data["choices"][0]["message"]["content"]
-        if not isinstance(content,str):
+        if not isinstance(content,str) or not content.strip():
             raise ValueError("Invalid content")
         return content
     except (httpx.HTTPError,ValueError,KeyError,IndexError,TypeError):

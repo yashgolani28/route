@@ -79,3 +79,15 @@ def test_live_circuit_breaker(monkeypatch):
  monkeypatch.setattr(app,"live_complete",lambda *args:"recovered")
  assert c.post("/v1/chat/completions",json=live,headers=headers).status_code==200
  assert c.get("/health/live",headers=headers).json()["state"]=="closed"
+
+def test_upstream_response_size_and_empty_content(monkeypatch):
+ import httpx
+ real_client=httpx.Client
+ responses=iter([httpx.Response(200,content=b"x"*1_000_001),httpx.Response(200,json={"choices":[{"message":{"content":" "}}]})])
+ monkeypatch.setattr(app.httpx,"Client",lambda **kwargs:real_client(transport=httpx.MockTransport(lambda req:next(responses)),**kwargs))
+ for _ in range(2):
+  try:
+   app.live_complete([app.Message(role="user",content="hello")],("https://example.test/v1/chat/completions","test","secret","gateway"))
+   raise AssertionError("Invalid upstream response accepted")
+  except RuntimeError as exc:
+   assert str(exc)=="Upstream unavailable"
