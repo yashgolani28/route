@@ -91,3 +91,21 @@ def test_upstream_response_size_and_empty_content(monkeypatch):
    raise AssertionError("Invalid upstream response accepted")
   except RuntimeError as exc:
    assert str(exc)=="Upstream unavailable"
+
+def test_live_request_size_and_backpressure(monkeypatch):
+ from threading import BoundedSemaphore
+ monkeypatch.setattr(app,"live_config",lambda:("https://capacity.example.test/v1/chat/completions","m","upstream","gateway"))
+ slots=BoundedSemaphore(1)
+ monkeypatch.setattr(app,"live_slots",slots)
+ monkeypatch.setattr(app,"live_complete",lambda *args:"answer")
+ live={**payload,"model":"live"}
+ headers={"Authorization":"Bearer gateway"}
+ assert slots.acquire(False)
+ r=c.post("/v1/chat/completions",json=live,headers=headers)
+ assert r.status_code==429 and r.headers["retry-after"]=="1"
+ slots.release()
+ big={**live,"messages":[{"role":"user","content":"é"*20000}]*3}
+ assert c.post("/v1/chat/completions",json=big,headers=headers).status_code==413
+ assert c.post("/v1/chat/completions",json=live,headers=headers).status_code==200
+ assert slots.acquire(False)
+ slots.release()

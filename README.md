@@ -37,3 +37,5 @@ Set `ROUTE_UPSTREAM_URL` to the trusted provider's full HTTPS chat-completions e
 The live provider circuit opens after three consecutive failures, rejects further upstream calls for 30 seconds, then allows one recovery probe. Successful replies close the circuit. Authenticated `GET /health/live` reports process-local circuit state and counters without exposing the upstream URL or credentials. Mock routing is unaffected. This is a single-process safeguard, not distributed rate limiting or cross-provider failover.
 
 Live-provider responses are read incrementally with a 1 MB decoded-body limit. Oversized, malformed, or empty completions fail closed rather than returning a simulated answer.
+
+Authenticated live calls are capped at four concurrent upstream requests per process and 100 KB of UTF-8 message content per request. Saturated callers receive 429 with Retry-After; oversized input receives 413. Slots are released even on upstream errors.

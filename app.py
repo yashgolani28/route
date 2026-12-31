@@ -5,7 +5,7 @@ import httpx
 from urllib.parse import urlsplit
 from uuid import uuid4
 from time import time, monotonic
-from threading import Lock
+from threading import Lock, BoundedSemaphore
 from fastapi import FastAPI, HTTPException, Header
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -16,6 +16,8 @@ lock=Lock()
 live_health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0}
 LIVE_FAILURE_THRESHOLD=3
 LIVE_COOLDOWN_SECONDS=30
+LIVE_MAX_IN_FLIGHT=4
+live_slots=BoundedSemaphore(LIVE_MAX_IN_FLIGHT)
 
 def reserve_live(config):
     identity=(config[0],config[1])
@@ -100,6 +102,17 @@ def chat(r:Chat, authorization: str | None=Header(default=None)):
             raise HTTPException(503,"Live provider is not configured")
         if not secrets.compare_digest((authorization or "").encode(),("Bearer "+config[3]).encode()):
             raise HTTPException(401,"Invalid gateway credential")
+        if sum(len(m.content.encode("utf-8")) for m in r.messages)>100_000:
+            raise HTTPException(413,"Live request exceeds 100 KB")
+        if not live_slots.acquire(blocking=False):
+            raise HTTPException(429,"Live provider capacity reached",headers={"Retry-After":"1"})
+        try:
+            return live_chat(r,config)
+        finally:
+            live_slots.release()
+    return mock_chat(r)
+
+def live_chat(r,config):
         increment("requests")
         reservation=reserve_live(config)
         if reservation is None:
@@ -115,6 +128,7 @@ def chat(r:Chat, authorization: str | None=Header(default=None)):
         finally:
             finish_live(reservation,success)
         return {"id":"chatcmpl-"+uuid4().hex,"object":"chat.completion","created":int(time()),"model":config[1],"choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}
+def mock_chat(r):
     if r.model not in ROUTES: raise HTTPException(404,"Unknown model")
     increment("requests")
     for i,p in enumerate(ROUTES[r.model]):
