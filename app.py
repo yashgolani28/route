@@ -19,30 +19,32 @@ LIVE_COOLDOWN_SECONDS=30
 LIVE_MAX_IN_FLIGHT=4
 live_slots=BoundedSemaphore(LIVE_MAX_IN_FLIGHT)
 
-def reserve_live(config):
+def reserve_live(config, health=None):
+    health=live_health if health is None else health
     identity=(config[0],config[1])
     with lock:
-        if live_health["identity"]!=identity:
-            live_health.update(identity=identity,failures=0,open_until=0.0,probe=False,successes=0,rejected=0)
+        if health["identity"]!=identity:
+            health.update(identity=identity,failures=0,open_until=0.0,probe=False,successes=0,rejected=0)
         now=monotonic()
-        if live_health["open_until"]>now or live_health["probe"]:
-            live_health["rejected"]+=1
+        if health["open_until"]>now or health["probe"]:
+            health["rejected"]+=1
             return None
-        if live_health["open_until"]:
-            live_health["probe"]=True
+        if health["open_until"]:
+            health["probe"]=True
         return identity
 
-def finish_live(identity, ok):
+def finish_live(identity, ok, health=None):
+    health=live_health if health is None else health
     with lock:
-        if live_health["identity"]!=identity:
+        if health["identity"]!=identity:
             return
-        live_health["probe"]=False
+        health["probe"]=False
         if ok:
-            live_health.update(failures=0,open_until=0.0,successes=live_health["successes"]+1)
+            health.update(failures=0,open_until=0.0,successes=health["successes"]+1)
         else:
-            live_health["failures"]+=1
-            if live_health["failures"]>=LIVE_FAILURE_THRESHOLD:
-                live_health["open_until"]=monotonic()+LIVE_COOLDOWN_SECONDS
+            health["failures"]+=1
+            if health["failures"]>=LIVE_FAILURE_THRESHOLD:
+                health["open_until"]=monotonic()+LIVE_COOLDOWN_SECONDS
 class Message(BaseModel):
     role:Literal["system","user","assistant"]
     content:str=Field(max_length=20000)
@@ -50,10 +52,10 @@ class Chat(BaseModel):
     model:str="auto"
     messages:list[Message]=Field(min_length=1,max_length=100)
     stream:bool=False
-def live_config():
-    url=os.getenv("ROUTE_UPSTREAM_URL","")
-    model=os.getenv("ROUTE_UPSTREAM_MODEL","")
-    key=os.getenv("ROUTE_UPSTREAM_KEY","")
+def provider_config(prefix):
+    url=os.getenv(prefix+"_URL","")
+    model=os.getenv(prefix+"_MODEL","")
+    key=os.getenv(prefix+"_KEY","")
     gateway_key=os.getenv("ROUTE_GATEWAY_KEY","")
     if not all((url,model,key,gateway_key)):
         return None
@@ -64,6 +66,14 @@ def live_config():
     except ValueError:
         return None
     return url,model,key,gateway_key
+
+def live_config():
+    return provider_config("ROUTE_UPSTREAM")
+
+def backup_config():
+    return provider_config("ROUTE_BACKUP")
+
+backup_health=dict(live_health)
 
 def live_complete(messages, config):
     url,model,key,_=config
@@ -92,11 +102,11 @@ def increment(k):
     with lock: counts[k]+=1
 @app.get("/v1/models")
 def models():
-    return {"object":"list","data":[{"id":k,"object":"model","owned_by":"local-demo"} for k in [*ROUTES, *(["live"] if live_config() else [])]]}
+    return {"object":"list","data":[{"id":k,"object":"model","owned_by":"local-demo"} for k in [*ROUTES, *(["live"] if live_config() else []), *(["live-fallback"] if live_config() and backup_config() else [])]]}
 @app.post("/v1/chat/completions")
 def chat(r:Chat, authorization: str | None=Header(default=None)):
     if r.stream: raise HTTPException(400,"Streaming is unsupported")
-    if r.model=="live":
+    if r.model in ("live","live-fallback"):
         config=live_config()
         if not config:
             raise HTTPException(503,"Live provider is not configured")
@@ -107,14 +117,23 @@ def chat(r:Chat, authorization: str | None=Header(default=None)):
         if not live_slots.acquire(blocking=False):
             raise HTTPException(429,"Live provider capacity reached",headers={"Retry-After":"1"})
         try:
+            if r.model=="live-fallback":
+                backup=backup_config()
+                if not backup or backup[:2]==config[:2]:
+                    raise HTTPException(503,"Distinct backup provider not configured")
+                reservation=reserve_live(config)
+                if reservation is None:
+                    increment("fallbacks")
+                    return live_chat(r,backup,health=backup_health)
+                return live_chat(r,config,reservation=reservation)
             return live_chat(r,config)
         finally:
             live_slots.release()
     return mock_chat(r)
 
-def live_chat(r,config):
+def live_chat(r,config,health=None,reservation=None):
         increment("requests")
-        reservation=reserve_live(config)
+        reservation=reservation or reserve_live(config,health)
         if reservation is None:
             increment("failures")
             raise HTTPException(503,"Live provider circuit open",headers={"Retry-After":str(LIVE_COOLDOWN_SECONDS)})
@@ -126,7 +145,7 @@ def live_chat(r,config):
             increment("failures")
             raise HTTPException(503,"Live provider unavailable")
         finally:
-            finish_live(reservation,success)
+            finish_live(reservation,success,health)
         return {"id":"chatcmpl-"+uuid4().hex,"object":"chat.completion","created":int(time()),"model":config[1],"choices":[{"index":0,"message":{"role":"assistant","content":content},"finish_reason":"stop"}]}
 def mock_chat(r):
     if r.model not in ROUTES: raise HTTPException(404,"Unknown model")

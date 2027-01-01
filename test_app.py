@@ -109,3 +109,23 @@ def test_live_request_size_and_backpressure(monkeypatch):
  assert c.post("/v1/chat/completions",json=live,headers=headers).status_code==200
  assert slots.acquire(False)
  slots.release()
+
+def test_opt_in_backup_only_when_primary_circuit_open(monkeypatch):
+ primary=("https://primary.example.test/v1/chat/completions","primary","secret","gateway")
+ backup=("https://backup.example.test/v1/chat/completions","backup","secret2","gateway")
+ monkeypatch.setattr(app,"live_config",lambda:primary)
+ monkeypatch.setattr(app,"backup_config",lambda:backup)
+ calls=[]
+ def call(messages,config):
+  calls.append(config[1])
+  if config==primary: raise RuntimeError("down")
+  return "backup"
+ monkeypatch.setattr(app,"live_complete",call)
+ req={**payload,"model":"live-fallback"}
+ headers={"Authorization":"Bearer gateway"}
+ for _ in range(3): assert c.post("/v1/chat/completions",json=req,headers=headers).status_code==503
+ assert calls==["primary"]*3
+ r=c.post("/v1/chat/completions",json=req,headers=headers)
+ assert r.status_code==200 and r.json()["model"]=="backup" and calls[-1]=="backup"
+ assert c.post("/v1/chat/completions",json=req).status_code==401
+ assert c.post("/v1/chat/completions",json={**req,"model":"live"},headers=headers).status_code==503

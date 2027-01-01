@@ -39,3 +39,5 @@ The live provider circuit opens after three consecutive failures, rejects furthe
 Live-provider responses are read incrementally with a 1 MB decoded-body limit. Oversized, malformed, or empty completions fail closed rather than returning a simulated answer.
 
 Authenticated live calls are capped at four concurrent upstream requests per process and 100 KB of UTF-8 message content per request. Saturated callers receive 429 with Retry-After; oversized input receives 413. Slots are released even on upstream errors.
+
+Explicit `live-fallback` routes use a configured distinct HTTPS backup (`ROUTE_BACKUP_URL/MODEL/KEY`) only when the primary circuit is already open or probing. It has separate circuit state and shared concurrency limits and gateway authentication. A request already sent to a failing provider is never automatically replayed, avoiding uncertain double billing or side effects. No real provider is needed for tests.
