@@ -142,3 +142,19 @@ def test_stale_success_does_not_close_a_newly_opened_circuit():
     assert module.reserve_live(config,health) is None
     assert health["failures"]==module.LIVE_FAILURE_THRESHOLD
 
+
+def test_backup_health_is_authenticated_and_independent(monkeypatch):
+    import app as module
+    config=("https://backup.test","backup","upstream-secret","gateway")
+    monkeypatch.setattr(module,"backup_config",lambda:config)
+    health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0,"generation":0}
+    monkeypatch.setattr(module,"backup_health",health)
+    assert c.get("/health/live/backup").status_code==401
+    auth={"Authorization":"Bearer gateway"}
+    assert c.get("/health/live/backup",headers=auth).json()["state"]=="closed"
+    for _ in range(module.LIVE_FAILURE_THRESHOLD):
+        module.finish_live(module.reserve_live(config,health),False,health)
+    result=c.get("/health/live/backup",headers=auth).json()
+    assert result["state"]=="open" and result["consecutive_failures"]==module.LIVE_FAILURE_THRESHOLD
+    assert "upstream-secret" not in str(result)
+

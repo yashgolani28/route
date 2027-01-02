@@ -165,15 +165,21 @@ def metrics():
 
 @app.get("/health/live")
 def live_status(authorization: str | None=Header(default=None)):
-    config=live_config()
+    return provider_status(live_config(),live_health,authorization)
+
+@app.get("/health/live/backup")
+def backup_status(authorization: str | None=Header(default=None)):
+    return provider_status(backup_config(),backup_health,authorization)
+
+def provider_status(config,health,authorization):
     if not config:
         return {"configured":False}
     if not secrets.compare_digest((authorization or "").encode(),("Bearer "+config[3]).encode()):
         raise HTTPException(401,"Invalid gateway credential")
     with lock:
-        if live_health["identity"]!=(config[0],config[1]):
+        if health["identity"]!=(config[0],config[1]):
             return {"configured":True,"state":"closed","consecutive_failures":0,"successes":0,"rejected":0}
-        remaining=max(0,live_health["open_until"]-monotonic())
-        state="open" if remaining else ("half_open" if live_health["open_until"] else "closed")
-        return {"configured":True,"state":state,"consecutive_failures":live_health["failures"],
-                "retry_after_seconds":round(remaining,2),"successes":live_health["successes"],"rejected":live_health["rejected"]}
+        remaining=max(0,health["open_until"]-monotonic())
+        state="open" if remaining else ("half_open" if health["open_until"] else "closed")
+        return {"configured":True,"state":state,"consecutive_failures":health["failures"],
+                "retry_after_seconds":round(remaining,2),"successes":health["successes"],"rejected":health["rejected"]}
