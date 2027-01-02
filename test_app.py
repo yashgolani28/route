@@ -129,3 +129,16 @@ def test_opt_in_backup_only_when_primary_circuit_open(monkeypatch):
  assert r.status_code==200 and r.json()["model"]=="backup" and calls[-1]=="backup"
  assert c.post("/v1/chat/completions",json=req).status_code==401
  assert c.post("/v1/chat/completions",json={**req,"model":"live"},headers=headers).status_code==503
+
+def test_stale_success_does_not_close_a_newly_opened_circuit():
+    import app as module
+    health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0,"generation":0}
+    config=("https://example.com","model","key","gateway")
+    slow=module.reserve_live(config,health)
+    for _ in range(module.LIVE_FAILURE_THRESHOLD):
+        reservation=module.reserve_live(config,health)
+        module.finish_live(reservation,False,health)
+    module.finish_live(slow,True,health)
+    assert module.reserve_live(config,health) is None
+    assert health["failures"]==module.LIVE_FAILURE_THRESHOLD
+

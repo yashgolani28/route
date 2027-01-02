@@ -13,7 +13,7 @@ app=FastAPI(title="Route",version="0.1.0")
 ROUTES={"auto":["mock-fast","mock-reliable"],"reliable":["mock-reliable"]}
 counts={"requests":0,"fallbacks":0,"failures":0}
 lock=Lock()
-live_health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0}
+live_health={"identity":None,"failures":0,"open_until":0.0,"probe":False,"successes":0,"rejected":0,"generation":0}
 LIVE_FAILURE_THRESHOLD=3
 LIVE_COOLDOWN_SECONDS=30
 LIVE_MAX_IN_FLIGHT=4
@@ -24,19 +24,20 @@ def reserve_live(config, health=None):
     identity=(config[0],config[1])
     with lock:
         if health["identity"]!=identity:
-            health.update(identity=identity,failures=0,open_until=0.0,probe=False,successes=0,rejected=0)
+            health.update(identity=identity,failures=0,open_until=0.0,probe=False,successes=0,rejected=0,generation=health.get("generation",0)+1)
         now=monotonic()
         if health["open_until"]>now or health["probe"]:
             health["rejected"]+=1
             return None
         if health["open_until"]:
             health["probe"]=True
-        return identity
+        return (identity,health.get("generation",0))
 
-def finish_live(identity, ok, health=None):
+def finish_live(reservation, ok, health=None):
     health=live_health if health is None else health
     with lock:
-        if health["identity"]!=identity:
+        identity,generation=reservation
+        if health["identity"]!=identity or health.get("generation",0)!=generation:
             return
         health["probe"]=False
         if ok:
@@ -45,6 +46,7 @@ def finish_live(identity, ok, health=None):
             health["failures"]+=1
             if health["failures"]>=LIVE_FAILURE_THRESHOLD:
                 health["open_until"]=monotonic()+LIVE_COOLDOWN_SECONDS
+                health["generation"]=generation+1
 class Message(BaseModel):
     role:Literal["system","user","assistant"]
     content:str=Field(max_length=20000)
